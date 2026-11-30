@@ -1128,6 +1128,8 @@ exit 0
         ...env,
       })
     /** Make `cmd` (chown or chmod) fail when its last argument matches the shell pattern. */
+    // The stderr 'simulated failure' only shows the stub fired; the installer's
+    // own banner is asserted in the mv cases below.
     const failOn = (cmd: 'chown' | 'chmod', pattern: string) =>
       writeStub(sandbox, cmd, {
         extraScript: `
@@ -1195,6 +1197,31 @@ ${cmd === 'chmod' ? 'exec /bin/chmod "$@"' : ''}
       expectNoTemporaryFiles()
       expectPreviousFiles(['config', 'unit'])
     })
+    // A failing mv inside a write function returns 1 to the caller, so the ERR
+    // trap prints its banner and the EXIT trap removes the temporary file.
+    const mvCases: Array<[string, string, Array<'config' | 'token' | 'gateway' | 'unit'>]> = [
+      ['token file', '*/token', ['config', 'gateway', 'unit']],
+      ['gateway token file', '*/gateway-token', ['config', 'unit']],
+      ['unit', '*.service', ['config']],
+      ['config', '*/config.json', []],
+    ]
+    for (const [label, target, untouched] of mvCases) {
+      it(`reports the abort and leaves no temporary file when moving the ${label} into place fails`, () => {
+        seedPrevious()
+        writeStub(sandbox, 'mv', {
+          extraScript: `
+for last in "$@"; do :; done
+case "$last" in ${target}) echo "mv: simulated failure" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+`,
+        })
+        const r = run()
+        expect(r.status).not.toBe(0)
+        expect(r.stderr).toContain('installer aborted')
+        expectNoTemporaryFiles()
+        expectPreviousFiles(untouched)
+      })
+    }
     it('leaves no final file behind when there was none before the run', () => {
       failOn('chown', '*/token.??????')
       const r = run()

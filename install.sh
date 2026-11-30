@@ -68,8 +68,8 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\033[1;31m[install:fail]\033[0m in
 # file next to its final path and a `mv`. make_temp creates one and records
 # its path, forget_temp drops the record once the `mv` succeeded, and the EXIT
 # trap removes whatever is still recorded. This runs on every way out: a
-# failing step under `set -e` (the ERR trap above ends in `exit`, which runs
-# this trap too), a signal, a normal end. Only paths make_temp recorded are
+# failing step under `set -e` (the shell exits, directly or through the ERR
+# trap's `exit`), a signal, a normal end. Only paths make_temp recorded are
 # removed, and the exit status is kept.
 TEMP_PATHS=()
 
@@ -469,7 +469,7 @@ write_config() {
     printf '}\n'
   } > "$tmpfile"
 
-  mv -fT "$tmpfile" "$CONFIG_FILE"
+  mv -fT "$tmpfile" "$CONFIG_FILE" || return 1
   forget_temp "$tmpfile"
 }
 
@@ -495,7 +495,7 @@ write_token_file() {
     chown "${SERVICE_USER}:${SERVICE_USER}" "$tmpfile"
   fi
   printf '%s\n' "$AGENT_TOKEN" > "$tmpfile"
-  mv -fT "$tmpfile" "$TOKEN_FILE"
+  mv -fT "$tmpfile" "$TOKEN_FILE" || return 1
   forget_temp "$tmpfile"
 }
 
@@ -514,7 +514,7 @@ write_gateway_token_file() {
     chown "${SERVICE_USER}:${SERVICE_USER}" "$tmpfile"
   fi
   printf '%s\n' "$GATEWAY_TOKEN" > "$tmpfile"
-  mv -fT "$tmpfile" "$GATEWAY_TOKEN_FILE"
+  mv -fT "$tmpfile" "$GATEWAY_TOKEN_FILE" || return 1
   forget_temp "$tmpfile"
 }
 
@@ -579,7 +579,7 @@ PrivateTmp=true
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$unit_tmp"
-  mv -fT "$unit_tmp" "$SERVICE_FILE"
+  mv -fT "$unit_tmp" "$SERVICE_FILE" || return 1
   forget_temp "$unit_tmp"
 }
 
