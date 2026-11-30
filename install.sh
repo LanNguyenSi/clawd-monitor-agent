@@ -64,6 +64,40 @@ fail() { printf '\033[1;31m[install:fail]\033[0m %s\n' "$*" >&2; exit 1; }
 # strict mode bombs out.
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\033[1;31m[install:fail]\033[0m installer aborted (exit %d) at line %d: %s\n" "$rc" "$LINENO" "${BASH_COMMAND:-?}" >&2; fi; exit "$rc"' ERR
 
+# Temporary files. Every file the installer writes goes through a temporary
+# file next to its final path and a `mv`. make_temp creates one and records
+# its path, forget_temp drops the record once the `mv` succeeded, and the EXIT
+# trap removes whatever is still recorded. This runs on every way out: a
+# failing step under `set -e` (the ERR trap above ends in `exit`, which runs
+# this trap too), a signal, a normal end. Only paths make_temp recorded are
+# removed, and the exit status is kept.
+TEMP_PATHS=()
+
+make_temp() {
+  local path
+  path=$(mktemp "$1")
+  TEMP_PATHS+=("$path")
+  MADE_TEMP=$path
+}
+
+forget_temp() {
+  local keep=() p
+  for p in ${TEMP_PATHS[@]+"${TEMP_PATHS[@]}"}; do
+    [ "$p" = "$1" ] || keep+=("$p")
+  done
+  TEMP_PATHS=(${keep[@]+"${keep[@]}"})
+}
+
+cleanup_temp() {
+  local p
+  for p in ${TEMP_PATHS[@]+"${TEMP_PATHS[@]}"}; do
+    rm -f -- "$p"
+  done
+  TEMP_PATHS=()
+}
+
+trap 'rc=$?; cleanup_temp; exit "$rc"' EXIT
+
 # ---------------------------------------------------------------------------
 # Arg parsing
 # ---------------------------------------------------------------------------
@@ -400,12 +434,12 @@ write_config() {
   # write_config. Cheap, safe, idempotent.
   install -d -m 0750 "$CONFIG_DIR"
 
+  # The EXIT trap removes the tmpfile if anything fails before the final mv,
+  # so a partial write (disk full, failing chown, signal) leaves no stale
+  # config.json.XXXXXX in /etc/clawd-monitor-agent/.
   local tmpfile
-  tmpfile=$(mktemp "${CONFIG_DIR}/config.json.XXXXXX")
-  # Clean up the tmpfile if anything in this function fails before the
-  # final mv. Without this, a partial write (disk full, signal) leaves
-  # a stale config.json.XXXXXX in /etc/clawd-monitor-agent/.
-  trap 'rm -f "$tmpfile"' RETURN
+  make_temp "${CONFIG_DIR}/config.json.XXXXXX"
+  tmpfile=$MADE_TEMP
 
   # Tighten the tmpfile up front so the token is never world-readable
   # even for the milliseconds before the final chmod/chown.
@@ -435,9 +469,8 @@ write_config() {
     printf '}\n'
   } > "$tmpfile"
 
-  # `|| return 1`: a bare failing mv would end the run at once and skip the
-  # RETURN trap above, leaving the temporary file (with the tokens in it) behind.
-  mv -fT "$tmpfile" "$CONFIG_FILE" || return 1
+  mv -fT "$tmpfile" "$CONFIG_FILE"
+  forget_temp "$tmpfile"
 }
 
 # The token lives in its own file, mode 0600 and owned by the service user,
@@ -454,15 +487,16 @@ write_token_file() {
 
   log "writing token → ${TOKEN_FILE} (mode 0600, owned by ${SERVICE_USER})"
   local tmpfile
-  tmpfile=$(mktemp "${CONFIG_DIR}/token.XXXXXX")
-  trap 'rm -f "$tmpfile"' RETURN
+  make_temp "${CONFIG_DIR}/token.XXXXXX"
+  tmpfile=$MADE_TEMP
 
   chmod 0600 "$tmpfile"
   if [ "$SKIP_USER_CREATE" != "1" ]; then
     chown "${SERVICE_USER}:${SERVICE_USER}" "$tmpfile"
   fi
   printf '%s\n' "$AGENT_TOKEN" > "$tmpfile"
-  mv -fT "$tmpfile" "$TOKEN_FILE" || return 1
+  mv -fT "$tmpfile" "$TOKEN_FILE"
+  forget_temp "$tmpfile"
 }
 
 # The gateway token gets a file of its own as well (mode 0600, owned by the
@@ -472,15 +506,16 @@ write_gateway_token_file() {
 
   log "writing gateway token → ${GATEWAY_TOKEN_FILE} (mode 0600, owned by ${SERVICE_USER})"
   local tmpfile
-  tmpfile=$(mktemp "${CONFIG_DIR}/gateway-token.XXXXXX")
-  trap 'rm -f "$tmpfile"' RETURN
+  make_temp "${CONFIG_DIR}/gateway-token.XXXXXX"
+  tmpfile=$MADE_TEMP
 
   chmod 0600 "$tmpfile"
   if [ "$SKIP_USER_CREATE" != "1" ]; then
     chown "${SERVICE_USER}:${SERVICE_USER}" "$tmpfile"
   fi
   printf '%s\n' "$GATEWAY_TOKEN" > "$tmpfile"
-  mv -fT "$tmpfile" "$GATEWAY_TOKEN_FILE" || return 1
+  mv -fT "$tmpfile" "$GATEWAY_TOKEN_FILE"
+  forget_temp "$tmpfile"
 }
 
 # A gateway token file left by an earlier install must not outlive a run that
@@ -515,8 +550,8 @@ write_unit() {
   # Written next to the unit and moved into place, so a failure half way
   # leaves the previous unit intact instead of a truncated one.
   local unit_tmp
-  unit_tmp=$(mktemp "${SERVICE_FILE}.XXXXXX")
-  trap 'rm -f "$unit_tmp"' RETURN
+  make_temp "${SERVICE_FILE}.XXXXXX"
+  unit_tmp=$MADE_TEMP
   cat > "$unit_tmp" <<UNIT
 [Unit]
 Description=clawd-monitor agent (push-based monitoring)
@@ -544,10 +579,8 @@ PrivateTmp=true
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$unit_tmp"
-  # `|| return 1`: a bare failing mv would end the run at once and skip the
-  # RETURN trap above, leaving the temporary file behind; returning lets the
-  # trap remove it, and the ERR trap still reports the failure.
-  mv -fT "$unit_tmp" "$SERVICE_FILE" || return 1
+  mv -fT "$unit_tmp" "$SERVICE_FILE"
+  forget_temp "$unit_tmp"
 }
 
 # Order matters: a failure between two of these steps must leave a host that

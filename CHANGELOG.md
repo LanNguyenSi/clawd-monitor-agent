@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `--token-file=/path` and `--gateway-token-file=/path` now parse exactly like the space-separated form. The equals form used to fall through to the generic argument handling: the value was stored under a key no token source reads (or dropped when the flag was the last argument), so the agent silently used the next token source (environment variable, deprecated flag or config file). The path may itself contain `=`. An empty value (`--token-file=` or `--gateway-token-file=`) is refused with `<flag> needs a path` on stderr and exit code 1, like the space form.
+- `install.sh` now removes its temporary files on every failure. A step that failed between creating a temporary file and moving it into place (a failing `chmod`, `chown` or write) used to end the run before the per-function cleanup ran, leaving `config.json.XXXXXX`, `token.XXXXXX`, `gateway-token.XXXXXX` (holding a token once written) or `clawd-monitor-agent.service.XXXXXX` behind. One EXIT cleanup now removes every temporary file the installer created and has not yet moved into place, and keeps the exit status.
 
 ## [0.4.0] - 2026-11-17
 
