@@ -1106,4 +1106,145 @@ exit 0
       expect(r.stderr.toLowerCase()).toContain('systemd not detected')
     })
   })
+
+  // Temporary files: every file is written next to its final path and moved into
+  // place. A step that fails between the `mktemp` and the `mv` must not leave the
+  // temporary file behind (the token files hold a secret by then).
+  describe.skipIf(process.platform !== 'linux')('temporary files on failure', () => {
+    // No root here: chown is a stub (a no-op unless failOn replaces it).
+    beforeEach(() => writeStub(sandbox, 'chown'))
+    const unitDir = () => join(sandbox.dir, 'etc', 'systemd', 'system')
+    const unitLeftovers = () => readdirSync(unitDir()).filter((n) => /^clawd-monitor-agent\.service\.[A-Za-z0-9]{6}$/.test(n))
+    const gatewayTokenFile = () => join(sandbox.configDir, 'gateway-token')
+    const suppliedGateway = () => {
+      const f = join(sandbox.dir, 'supplied-gateway-token')
+      writeFileSync(f, 'gw-new\n')
+      return f
+    }
+    const run = (env: Record<string, string> = {}) =>
+      runInstall(sandbox, ['--server', 'wss://x', '--gateway-token-file', suppliedGateway()], {
+        CLAWD_INSTALL_SKIP_USER_CREATE: '0',
+        CLAWD_AGENT_TOKEN: 'agent-new',
+        ...env,
+      })
+    /** Make `cmd` (chown or chmod) fail when its last argument matches the shell pattern. */
+    // The stderr 'simulated failure' only shows the stub fired; the installer's
+    // own banner is asserted in the mv cases below.
+    const failOn = (cmd: 'chown' | 'chmod', pattern: string) =>
+      writeStub(sandbox, cmd, {
+        extraScript: `
+for last in "$@"; do :; done
+case "$last" in ${pattern}) echo "${cmd}: simulated failure" >&2; exit 1 ;; esac
+${cmd === 'chmod' ? 'exec /bin/chmod "$@"' : ''}
+`,
+      })
+    const seedPrevious = () => {
+      mkdirSync(sandbox.configDir, { recursive: true })
+      writeFileSync(sandbox.configFile, 'previous-config')
+      writeFileSync(sandbox.tokenFile, 'previous-token\n')
+      writeFileSync(gatewayTokenFile(), 'previous-gateway\n')
+      writeFileSync(sandbox.serviceFile, 'previous-unit')
+    }
+    const expectNoTemporaryFiles = () => {
+      expect(tempLeftovers(sandbox)).toEqual([])
+      expect(unitLeftovers()).toEqual([])
+    }
+    const expectPreviousFiles = (names: Array<'config' | 'token' | 'gateway' | 'unit'>) => {
+      const files = {
+        config: [sandbox.configFile, 'previous-config'],
+        token: [sandbox.tokenFile, 'previous-token\n'],
+        gateway: [gatewayTokenFile(), 'previous-gateway\n'],
+        unit: [sandbox.serviceFile, 'previous-unit'],
+      } as const
+      for (const n of names) expect(readFileSync(files[n][0], 'utf-8'), n).toBe(files[n][1])
+    }
+
+    it('removes the agent token temporary file when its chown fails, and leaves every previous file alone', () => {
+      seedPrevious()
+      failOn('chown', '*/token.??????')
+      const r = run()
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain('simulated failure')
+      expectNoTemporaryFiles()
+      expectPreviousFiles(['config', 'token', 'gateway', 'unit'])
+    })
+    it('removes the gateway token temporary file when its chown fails, and keeps the previous gateway token file', () => {
+      seedPrevious()
+      failOn('chown', '*/gateway-token.??????')
+      const r = run()
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain('simulated failure')
+      expectNoTemporaryFiles()
+      expectPreviousFiles(['config', 'gateway', 'unit'])
+      // The token file before it was moved into place: that file is complete and stays.
+      expect(readFileSync(sandbox.tokenFile, 'utf-8').trim()).toBe('agent-new')
+    })
+    it('removes the config temporary file when its chown fails, and keeps the previous config', () => {
+      seedPrevious()
+      failOn('chown', '*/config.json.??????')
+      const r = run()
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain('simulated failure')
+      expectNoTemporaryFiles()
+      expectPreviousFiles(['config'])
+    })
+    it('removes the unit temporary file when its chmod fails, and keeps the previous unit', () => {
+      seedPrevious()
+      failOn('chmod', '*.service.??????')
+      const r = run()
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain('simulated failure')
+      expectNoTemporaryFiles()
+      expectPreviousFiles(['config', 'unit'])
+    })
+    // A failing mv inside a write function returns 1 to the caller, so the ERR
+    // trap prints its banner and the EXIT trap removes the temporary file.
+    const mvCases: Array<[string, string, Array<'config' | 'token' | 'gateway' | 'unit'>]> = [
+      ['token file', '*/token', ['config', 'gateway', 'unit']],
+      ['gateway token file', '*/gateway-token', ['config', 'unit']],
+      ['unit', '*.service', ['config']],
+      ['config', '*/config.json', []],
+    ]
+    for (const [label, target, untouched] of mvCases) {
+      it(`reports the abort and leaves no temporary file when moving the ${label} into place fails`, () => {
+        seedPrevious()
+        writeStub(sandbox, 'mv', {
+          extraScript: `
+for last in "$@"; do :; done
+case "$last" in ${target}) echo "mv: simulated failure" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+`,
+        })
+        const r = run()
+        expect(r.status).not.toBe(0)
+        expect(r.stderr).toContain('installer aborted')
+        expectNoTemporaryFiles()
+        expectPreviousFiles(untouched)
+      })
+    }
+    it('leaves no final file behind when there was none before the run', () => {
+      failOn('chown', '*/token.??????')
+      const r = run()
+      expect(r.status).not.toBe(0)
+      expectNoTemporaryFiles()
+      expect(existsSync(sandbox.tokenFile)).toBe(false)
+      expect(existsSync(gatewayTokenFile())).toBe(false)
+      expect(existsSync(sandbox.configFile)).toBe(false)
+      expect(existsSync(sandbox.serviceFile)).toBe(false)
+    })
+    it('leaves no temporary file after a successful run, and keeps the moved token file when a later step fails', () => {
+      const ok = run()
+      expect(ok.status, ok.stderr).toBe(0)
+      expectNoTemporaryFiles()
+      expect(readFileSync(sandbox.tokenFile, 'utf-8').trim()).toBe('agent-new')
+      // A failing later step (config.json) removes only its own temporary file.
+      rmSync(sandbox.configFile)
+      failOn('chown', '*/config.json.??????')
+      const failed = run({ CLAWD_AGENT_TOKEN: 'agent-newer' })
+      expect(failed.status).not.toBe(0)
+      expectNoTemporaryFiles()
+      expect(readFileSync(sandbox.tokenFile, 'utf-8').trim()).toBe('agent-newer')
+      expect(readFileSync(gatewayTokenFile(), 'utf-8').trim()).toBe('gw-new')
+    })
+  })
 })
