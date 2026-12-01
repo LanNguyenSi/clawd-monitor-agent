@@ -24,8 +24,10 @@
 # the ERR trap, so a failing command inside a function ends the run with the
 # abort banner just like one at the top level. The trap prints the banner only
 # in the top-level shell (BASH_SUBSHELL is 0); a subshell (a command
-# substitution, a pipeline element) exits silently with its status and the
-# top-level shell reports the failed command once.
+# substitution, a pipeline element) exits silently with its status, and the
+# top-level shell reports the failure once when that status reaches it (an
+# assignment such as `x=$(...)`, or a pipeline under pipefail). A substitution
+# used as a command argument does not carry its status to the caller.
 
 set -Eeuo pipefail
 
