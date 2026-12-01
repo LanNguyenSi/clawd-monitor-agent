@@ -19,8 +19,17 @@
 # Per the project's "no silent errors" policy: every external command
 # that could fail runs without `|| true`, `2>/dev/null`, or any other
 # stderr-swallowing pattern. A non-zero exit anywhere kills the run.
+#
+# Error reporting: `set -E` makes functions and command substitutions inherit
+# the ERR trap, so a failing command inside a function ends the run with the
+# abort banner just like one at the top level. The trap prints the banner only
+# in the top-level shell (BASH_SUBSHELL is 0); a subshell (a command
+# substitution, a pipeline element) exits silently with its status, and the
+# top-level shell reports the failure once when that status reaches it (an
+# assignment such as `x=$(...)`, or a pipeline under pipefail). A substitution
+# used as a command argument does not carry its status to the caller.
 
-set -euo pipefail
+set -Eeuo pipefail
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -61,8 +70,8 @@ warn() { printf '\033[1;33m[install:warn]\033[0m %s\n' "$*" >&2; }
 fail() { printf '\033[1;31m[install:fail]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # Trap so the user always sees *which* step failed when a command in
-# strict mode bombs out.
-trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\033[1;31m[install:fail]\033[0m installer aborted (exit %d) at line %d: %s\n" "$rc" "$LINENO" "${BASH_COMMAND:-?}" >&2; fi; exit "$rc"' ERR
+# strict mode bombs out. The banner is printed once, by the top-level shell.
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$BASH_SUBSHELL" -eq 0 ]; then printf "\033[1;31m[install:fail]\033[0m installer aborted (exit %d) at line %d: %s\n" "$rc" "$LINENO" "${BASH_COMMAND:-?}" >&2; fi; exit "$rc"' ERR
 
 # Temporary files. Every file the installer writes goes through a temporary
 # file next to its final path and a `mv`. make_temp creates one and records

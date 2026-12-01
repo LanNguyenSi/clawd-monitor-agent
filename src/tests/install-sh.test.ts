@@ -1247,4 +1247,85 @@ exec /bin/mv "$@"
       expect(readFileSync(gatewayTokenFile(), 'utf-8').trim()).toBe('gw-new')
     })
   })
+
+  // A failing command inside an installer function or a command substitution
+  // ends the run with the abort banner, printed once (the ERR trap is inherited
+  // by functions and prints only in the top-level shell).
+  describe.skipIf(process.platform !== 'linux')('abort banner', () => {
+    const banners = (stderr: string) => stderr.split('installer aborted').length - 1
+    const run = (env: Record<string, string> = {}, extraArgs: string[] = []) =>
+      runInstall(sandbox, ['--server', 'wss://x', '--gateway-token', 'gw', '--name', 'host', ...extraArgs], {
+        CLAWD_INSTALL_SKIP_USER_CREATE: '0',
+        CLAWD_AGENT_TOKEN: 'agent-new',
+        ...env,
+      })
+    // chown is a no-op stub (no root here) unless a case makes it fail.
+    beforeEach(() => writeStub(sandbox, 'chown'))
+    /** Make `cmd` fail when its last argument matches the shell pattern. */
+    const failOn = (cmd: 'chown' | 'chmod', pattern: string) =>
+      writeStub(sandbox, cmd, {
+        extraScript: `
+for last in "$@"; do :; done
+case "$last" in ${pattern}) exit 1 ;; esac
+${cmd === 'chmod' ? 'exec /bin/chmod "$@"' : ''}
+`,
+      })
+
+    const cases: Array<[string, 'chown' | 'chmod', string]> = [
+      ['write_config', 'chown', '*/config.json.??????'],
+      ['write_config', 'chmod', '*/config.json.??????'],
+      ['write_token_file', 'chown', '*/token.??????'],
+      ['write_token_file', 'chmod', '*/token.??????'],
+      ['write_gateway_token_file', 'chown', '*/gateway-token.??????'],
+      ['write_gateway_token_file', 'chmod', '*/gateway-token.??????'],
+      ['write_unit', 'chmod', '*.service.??????'],
+    ]
+    for (const [fn, cmd, pattern] of cases) {
+      it(`prints the abort banner exactly once when ${cmd} fails inside ${fn}`, () => {
+        failOn(cmd, pattern)
+        const r = run()
+        expect(r.status).toBe(1)
+        expect(banners(r.stderr), r.stderr).toBe(1)
+        expect(r.stderr).toContain(`${cmd} `)
+        expect(tempLeftovers(sandbox)).toEqual([])
+        expect(readdirSync(join(sandbox.dir, 'etc', 'systemd', 'system')).filter((n) => n !== 'clawd-monitor-agent.service')).toEqual([])
+      })
+    }
+
+    it('prints the abort banner exactly once when a command inside a command substitution fails', () => {
+      writeStub(sandbox, 'hostname', { exitCode: 1 })
+      const r = runInstall(sandbox, ['--server', 'wss://x'], { CLAWD_AGENT_TOKEN: 'agent-new' })
+      expect(r.status).toBe(1)
+      expect(banners(r.stderr), r.stderr).toBe(1)
+      expect(r.stderr).toContain('hostname')
+      expect(tempLeftovers(sandbox)).toEqual([])
+    })
+
+    it('prints the abort banner exactly once when the function returns 1 after a failing mv', () => {
+      writeStub(sandbox, 'mv', {
+        extraScript: `
+for last in "$@"; do :; done
+case "$last" in */token) exit 1 ;; esac
+exec /bin/mv "$@"
+`,
+      })
+      const r = run()
+      expect(r.status).toBe(1)
+      expect(banners(r.stderr), r.stderr).toBe(1)
+      expect(tempLeftovers(sandbox)).toEqual([])
+    })
+
+    it('prints no banner for a usage error (fail inside a function)', () => {
+      const r = runInstall(sandbox, ['--server', 'wss://x', '--token', 't', '--name'])
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('--name needs a value')
+      expect(banners(r.stderr)).toBe(0)
+    })
+
+    it('prints no banner on a full successful run', () => {
+      const r = run()
+      expect(r.status, r.stderr).toBe(0)
+      expect(banners(r.stderr)).toBe(0)
+    })
+  })
 })
