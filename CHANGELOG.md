@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `install.sh` now removes its temporary files on every failure. A step that failed between creating a temporary file and moving it into place (a failing `chmod`, `chown` or write) used to end the run before the per-function cleanup ran, leaving `config.json.XXXXXX`, `token.XXXXXX`, `gateway-token.XXXXXX` (holding a token once written) or `clawd-monitor-agent.service.XXXXXX` behind. One EXIT cleanup now removes every temporary file the installer created and has not yet moved into place, and keeps the exit status.
 - `install.sh` now prints its abort banner (`installer aborted (exit N) at line L: COMMAND`) when a command fails inside one of its functions. The ERR trap was not inherited by functions, so a failing `chown`, `chmod` or `mv` in the config, token, gateway token or unit steps ended the run without naming the step. The installer now runs with `set -E`, and the trap prints the banner only in the top-level shell, so a failure inside a command substitution assigned to a variable is reported once, not twice. Usage errors still print only their own message.
 
+### Security
+
+- **`ws` 8.23.1** (GHSA-37g9-w4hg-h9qr, high; affects `>= 8.0.0, < 8.23.0`): the lockfile resolves 8.23.1 (was 8.21.0) for the agent's direct `ws` dependency. The declared range `^8.18.0` is unchanged, so an installation that resolves its own tree can still pick an older `ws` until it updates. Lockfile only; no application code changed.
+
 ## [0.4.0] - 2026-11-17
 
 ### Security
