@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/LanNguyenSi/clawd-monitor-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/LanNguyenSi/clawd-monitor-agent/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/clawd-monitor-agent)](https://www.npmjs.com/package/clawd-monitor-agent)
 
-Push-based monitoring agent for [clawd-monitor](https://github.com/LanNguyenSi/clawd-monitor).
+[OpenClaw](https://openclaw.ai) runs on your hosts as a Gateway with agent sessions, cron jobs and workspace memory files. This agent runs on each such host and reports that state, plus CPU, RAM and Docker containers, to the [clawd-monitor](https://github.com/LanNguyenSi/clawd-monitor) dashboard. It connects outbound over a WebSocket, so the host needs no open inbound port.
 
 ## Overview
 
