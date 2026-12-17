@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Security
 
 - **semver 7.8.6 in the lockfile.** Lockfile-only update of 1 vulnerable record for GHSA-rfgr-cjwv-66j6 (moderate; quadratic CPU use when parsing a crafted version range). No source or dependency-range changes.
+- **vite 8.3.8 in the lockfile.** Lockfile-only update for GHSA-p4f5-76q4-ffq7 (critical; code execution through a Vite dev server that is exposed to the network), together with the packages the new release needs. No source or dependency-range changes.
 
 ## [0.4.1] - 2026-12-06
 
